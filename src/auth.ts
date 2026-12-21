@@ -108,9 +108,22 @@ export function wwwAuthenticateChallenge(serverOrigin: string): string {
   return `Bearer resource_metadata="${serverOrigin}/.well-known/oauth-protected-resource"`;
 }
 
+/**
+ * The challenge ChatGPT expects in a tool error result's
+ * _meta["mcp/www_authenticate"] before it shows its sign-in prompt for that
+ * tool (OpenAI Apps SDK auth docs: the value must carry error and
+ * error_description). Same resource metadata as the HTTP 401 challenge.
+ */
+export function toolSignInChallenge(serverOrigin: string): string {
+  return (
+    `${wwwAuthenticateChallenge(serverOrigin)}, error="insufficient_scope", ` +
+    `error_description="Sign in to your NsLookup.io account to use this tool"`
+  );
+}
+
 interface JsonRpcMessage {
   method?: unknown;
-  params?: { name?: unknown };
+  params?: { name?: unknown; _meta?: unknown };
   id?: unknown;
 }
 
@@ -132,6 +145,22 @@ function isPortalCallMessage(msg: unknown): boolean {
 export function isPortalToolCall(body: unknown): boolean {
   if (Array.isArray(body)) return body.some(isPortalCallMessage);
   return isPortalCallMessage(body);
+}
+
+/**
+ * Is this a single tools/call sent by ChatGPT? ChatGPT adds client hints such
+ * as `openai/locale`, `openai/subject` or `openai/session` to params._meta of
+ * every tool call. Used only to pick the error FORMAT for an anonymous my_
+ * call (tool result with _meta["mcp/www_authenticate"] instead of an HTTP 401)
+ * — never for authorization: either way no account data is returned.
+ */
+export function isChatGptToolCall(body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const m = body as JsonRpcMessage;
+  if (m.method !== "tools/call") return false;
+  const meta = m.params?._meta;
+  if (!meta || typeof meta !== "object") return false;
+  return Object.keys(meta).some((key) => key.startsWith("openai/"));
 }
 
 /** Best-effort JSON-RPC id extraction for the 401 error body. */

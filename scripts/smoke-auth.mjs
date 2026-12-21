@@ -16,7 +16,12 @@
  *      auth/token endpoints;
  *  (e) the DCR shim (POST /register) returns 201 with the fixed public
  *      Keycloak client_id;
- *  (f) a public tool (rdap_lookup 8.8.8.8) still works anonymously (live call).
+ *  (f) a public tool (rdap_lookup 8.8.8.8) still works anonymously (live call);
+ *  (g) every tool carries a title, explicit read-only annotations and a
+ *      securitySchemes hint (noauth for public tools, oauth2 for my_ tools);
+ *  (h) /.well-known/openai-apps-challenge serves OPENAI_APPS_CHALLENGE as
+ *      plain text; a ChatGPT-style anonymous my_ call gets an isError tool
+ *      result with _meta["mcp/www_authenticate"] instead of the HTTP 401.
  *
  * MCP_RESOURCE_URL is deliberately left UNSET so the server derives its origin
  * from the request (http://127.0.0.1:PORT), which is what these checks expect.
@@ -92,7 +97,12 @@ async function waitForHealth(proc) {
   throw new Error("server did not become healthy");
 }
 
-const childEnv = { ...process.env, PORT: String(PORT) };
+const CHALLENGE_TOKEN = "smoke-openai-apps-challenge-token";
+const childEnv = {
+  ...process.env,
+  PORT: String(PORT),
+  OPENAI_APPS_CHALLENGE: CHALLENGE_TOKEN,
+};
 delete childEnv.MCP_RESOURCE_URL; // force request-derived origin (127.0.0.1:PORT)
 const server = spawn("node", [path.join(root, "dist/http.js")], {
   env: childEnv,
@@ -190,6 +200,55 @@ try {
       )
   );
 
+  // (g) tool annotations + security schemes (OpenAI plugin directory)
+  console.log("(g) annotations + securitySchemes");
+  const badAnnotations = tools.filter(
+    (t) =>
+      t.annotations?.readOnlyHint !== true ||
+      t.annotations?.destructiveHint !== false ||
+      typeof t.annotations?.openWorldHint !== "boolean" ||
+      typeof t.title !== "string"
+  );
+  check(
+    "every tool: title + readOnly, non-destructive, explicit openWorld",
+    tools.length === 23 && badAnnotations.length === 0,
+    badAnnotations.map((t) => t.name).join(", ")
+  );
+  const schemeTypes = (t) =>
+    (t._meta?.securitySchemes ?? []).map((s) => s.type).join(",");
+  check(
+    "my_ tools: securitySchemes oauth2",
+    myTools.length === 6 && myTools.every((t) => schemeTypes(t) === "oauth2"),
+    myTools.map((t) => `${t.name}=${schemeTypes(t)}`).join(" ")
+  );
+  const publicTools = tools.filter((t) => !t.name.startsWith("my_"));
+  check(
+    "public tools: securitySchemes noauth",
+    publicTools.length === 17 &&
+      publicTools.every((t) => schemeTypes(t) === "noauth"),
+    publicTools.map((t) => `${t.name}=${schemeTypes(t)}`).join(" ")
+  );
+  check(
+    "openWorldHint false only for status_page + my_ tools",
+    tools.every(
+      (t) =>
+        t.annotations?.openWorldHint ===
+        !(t.name.startsWith("my_") || t.name === "status_page")
+    )
+  );
+
+  // (h) OpenAI domain challenge
+  console.log("(h) openai-apps-challenge");
+  const ch = await fetch(`${BASE}/.well-known/openai-apps-challenge`);
+  const chBody = await ch.text();
+  check(
+    "GET /.well-known/openai-apps-challenge → exact token, text/plain",
+    ch.status === 200 &&
+      chBody === CHALLENGE_TOKEN &&
+      (ch.headers.get("content-type") || "").startsWith("text/plain"),
+    `status ${ch.status} ct=${ch.headers.get("content-type")} body=${chBody}`
+  );
+
   // (b) portal tool call without auth → 401 challenge
   console.log("(b) auth challenge");
   const denied = await toolCall("my_overview");
@@ -210,7 +269,47 @@ try {
     denied.text.slice(0, 200)
   );
 
+  // ChatGPT (openai/* hints in params._meta) gets a tool error result with
+  // _meta["mcp/www_authenticate"] instead of the HTTP 401.
+  const chatGptCall = (headers = {}) =>
+    rpc(
+      {
+        jsonrpc: "2.0",
+        id: 3,
+        method: "tools/call",
+        params: {
+          name: "my_overview",
+          arguments: {},
+          _meta: { "openai/locale": "de-DE", "openai/subject": "smoke" },
+        },
+      },
+      headers
+    );
+  const gpt = await chatGptCall();
+  const gptResult = gpt.rpc?.result;
+  const gptChallenge = gptResult?._meta?.["mcp/www_authenticate"]?.[0] ?? "";
+  check(
+    "ChatGPT anonymous my_ call → 200 + isError tool result",
+    gpt.status === 200 && gptResult?.isError === true,
+    `status ${gpt.status}: ${gpt.text.slice(0, 200)}`
+  );
+  check(
+    "  _meta mcp/www_authenticate → resource metadata + error + description",
+    gptChallenge.startsWith("Bearer ") &&
+      gptChallenge.includes(`resource_metadata="${BASE}/.well-known/oauth-protected-resource"`) &&
+      gptChallenge.includes('error="') &&
+      gptChallenge.includes('error_description="'),
+    gptChallenge
+  );
+
   const badJwt = "eyJhbGciOiJSUzI1NiJ9.eyJmYWtlIjp0cnVlfQ.c2ln";
+  const gptBadJwt = await chatGptCall({ Authorization: `Bearer ${badJwt}` });
+  check(
+    "ChatGPT my_ call with rejected token → HTTP 401",
+    gptBadJwt.status === 401,
+    `got ${gptBadJwt.status}`
+  );
+
   const deniedJwt = await toolCall(
     "my_overview",
     {},

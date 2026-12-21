@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { apiGet, apiPost } from "./api.js";
+import { PUBLIC_TOOL_META, readOnlyAnnotations } from "./tool-meta.js";
 
 const DNS_RECORD_TYPES = [
   "A",
@@ -55,6 +56,32 @@ const DNS_RECORD_TYPES = [
   "TXT",
   "URI",
   "ZONEMD",
+] as const;
+
+/** The record types the propagation checker accepts (backend allow-list). */
+const PROPAGATION_RECORD_TYPES = [
+  "A",
+  "AAAA",
+  "NS",
+  "MX",
+  "TXT",
+  "CNAME",
+  "SOA",
+  "PTR",
+  "CAA",
+  "SRV",
+  "DNSKEY",
+  "DS",
+  "NSEC",
+  "NSEC3",
+  "NSEC3PARAM",
+  "RRSIG",
+  "TLSA",
+  "SSHFP",
+  "NAPTR",
+  "HINFO",
+  "RP",
+  "LOC",
 ] as const;
 
 const DNS_SERVERS = [
@@ -130,17 +157,23 @@ function summarizeStatusPage(data: unknown): unknown {
 
 export function registerTools(server: McpServer): void {
   // Tool 1: DNS Lookup — get common records (A, AAAA, NS, MX, TXT, CNAME, SOA)
-  server.tool(
+  server.registerTool(
     "dns_lookup",
-    "Look up all common DNS records (A, AAAA, NS, MX, TXT, CNAME, SOA) for a domain. Returns results from a specified DNS server.",
     {
-      domain: z.string().describe("Domain name to look up (e.g. example.com)"),
-      server: z
-        .enum(DNS_SERVERS)
-        .optional()
-        .describe(
-          "DNS server to query. Default: cloudflare. Use 'authoritative' for the domain's own nameservers."
-        ),
+      title: "DNS lookup",
+      description:
+        "Look up the common DNS records (A, AAAA, NS, MX, TXT, CNAME, SOA) of a domain, as answered by one DNS server (Cloudflare unless you pick another).",
+      inputSchema: {
+        domain: z.string().describe("Domain name to look up (e.g. example.com)"),
+        server: z
+          .enum(DNS_SERVERS)
+          .optional()
+          .describe(
+            "DNS server to query. Default: cloudflare. 'authoritative' asks one of the domain's own name servers; a country name (e.g. 'india') uses a public resolver in that country."
+          ),
+      },
+      annotations: readOnlyAnnotations("DNS lookup", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain, server: dnsServer }) => {
       try {
@@ -164,22 +197,28 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 2: DNS Record — get a specific record type
-  server.tool(
+  server.registerTool(
     "dns_record",
-    "Look up a specific DNS record type for a domain. Supports 53 record types including A, AAAA, MX, TXT, CNAME, SOA, PTR, CAA, SRV, DNSKEY, DS, TLSA, HTTPS, SPF, and more.",
     {
-      domain: z
-        .string()
-        .describe(
-          "Domain name (or IP address for PTR lookups) to query (e.g. example.com)"
-        ),
-      type: z.enum(DNS_RECORD_TYPES).describe("DNS record type (e.g. A, MX, TXT, CNAME, SPF, HTTPS, DNSKEY)"),
-      server: z
-        .enum(DNS_SERVERS)
-        .optional()
-        .describe(
-          "DNS server to query. Default: cloudflare. Use 'authoritative' for the domain's own nameservers."
-        ),
+      title: "DNS record lookup",
+      description:
+        "Look up one DNS record type for a domain. Supports 52 record types, including A, AAAA, MX, TXT, CNAME, SOA, PTR, CAA, SRV, DNSKEY, DS, TLSA, HTTPS and SPF. For PTR, pass an IP address.",
+      inputSchema: {
+        domain: z
+          .string()
+          .describe(
+            "Domain name (or IP address for PTR lookups) to query (e.g. example.com)"
+          ),
+        type: z.enum(DNS_RECORD_TYPES).describe("DNS record type (e.g. A, MX, TXT, CNAME, SPF, HTTPS, DNSKEY)"),
+        server: z
+          .enum(DNS_SERVERS)
+          .optional()
+          .describe(
+            "DNS server to query. Default: cloudflare. 'authoritative' asks one of the domain's own name servers; a country name (e.g. 'india') uses a public resolver in that country."
+          ),
+      },
+      annotations: readOnlyAnnotations("DNS record lookup", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain, type, server: dnsServer }) => {
       try {
@@ -203,14 +242,20 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 3: DNS Propagation — check propagation across global servers
-  server.tool(
+  server.registerTool(
     "dns_propagation",
-    "Check DNS propagation for a domain across 18+ global DNS servers (Cloudflare, Google, Quad9, OpenDNS, regional servers, and authoritative nameservers). Shows if DNS changes have propagated worldwide.",
     {
-      domain: z.string().describe("Domain name to check propagation for (e.g. example.com)"),
-      recordType: z
-        .enum(DNS_RECORD_TYPES)
-        .describe("DNS record type to check (e.g. A, AAAA, MX, NS, TXT, CNAME)"),
+      title: "DNS propagation check",
+      description:
+        "Check whether a DNS record has propagated worldwide: queries about 30 public resolvers (Cloudflare, Google, Quad9, OpenDNS, Level3, Verisign and resolvers in 16 countries) plus the domain's authoritative name servers, and returns each answer so you can see where a change has arrived. Supports 22 record types.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to check propagation for (e.g. example.com)"),
+        recordType: z
+          .enum(PROPAGATION_RECORD_TYPES)
+          .describe("DNS record type to check (e.g. A, AAAA, MX, NS, TXT, CNAME)"),
+      },
+      annotations: readOnlyAnnotations("DNS propagation check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain, recordType }) => {
       try {
@@ -235,11 +280,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 4: Webservers — get IP addresses (A + AAAA) for a domain
-  server.tool(
+  server.registerTool(
     "webservers",
-    "Get the IP addresses (both IPv4 and IPv6) for a domain by looking up A and AAAA records. Also returns the punycode and unicode domain representations.",
     {
-      domain: z.string().describe("Domain name to look up IP addresses for (e.g. example.com)"),
+      title: "Domain IP addresses",
+      description:
+        "Get the IP addresses (both IPv4 and IPv6) for a domain by looking up A and AAAA records. Also returns the punycode and unicode domain representations.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to look up IP addresses for (e.g. example.com)"),
+      },
+      annotations: readOnlyAnnotations("Domain IP addresses", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -260,11 +311,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 5: SSL Certificate Check — check SSL/TLS certificate for a domain
-  server.tool(
+  server.registerTool(
     "ssl_certificate",
-    "Check the SSL/TLS certificate for a domain. Returns issuer, expiry date, days until expiry, certificate chain validity, cipher strength, SAN domains, fingerprint, and TLS protocol version.",
     {
-      domain: z.string().describe("Domain name to check SSL certificate for (e.g. github.com)"),
+      title: "SSL/TLS certificate check",
+      description:
+        "Check the SSL/TLS certificate a domain serves on port 443 (connects to the domain once). Returns issuer, subject, validity dates and days until expiry, whether the chain is trusted (standard CA trust store; no revocation check), SAN domains, SHA-1 fingerprint, TLS protocol version and cipher key size.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to check SSL certificate for (e.g. github.com)"),
+      },
+      annotations: readOnlyAnnotations("SSL/TLS certificate check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -289,11 +346,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 6: BIMI/VMC Check — check BIMI record and VMC certificate for a domain
-  server.tool(
+  server.registerTool(
     "bimi_vmc",
-    "Check BIMI (Brand Indicators for Message Identification) and VMC (Verified Mark Certificate) for a domain. Returns BIMI DNS record status, VMC certificate details, logo URL, trademark info, and expiry.",
     {
-      domain: z.string().describe("Domain name to check BIMI/VMC for (e.g. google.com)"),
+      title: "BIMI and VMC check",
+      description:
+        "Check a domain's BIMI (Brand Indicators for Message Identification) record and, if it points to a VMC (Verified Mark Certificate), download that certificate and read its issuer, validity dates and trademark details. Returns the logo URL but does not download the logo, and does not verify the certificate chain.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to check BIMI/VMC for (e.g. google.com)"),
+      },
+      annotations: readOnlyAnnotations("BIMI and VMC check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -318,11 +381,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 7: Security Scan — scan a domain for DNS and web security issues
-  server.tool(
+  server.registerTool(
     "security_scan",
-    "Run a security scan on a domain to detect DNS misconfigurations, missing SPF/DKIM/DMARC records, cookie security issues, and other web security vulnerabilities. Returns findings with severity levels (critical, high, medium, low, info).",
     {
-      domain: z.string().describe("Domain name to security scan (e.g. example.com)"),
+      title: "Domain security scan",
+      description:
+        "Run an active web security scan (Nikto) against https://<domain> on port 443: security headers, cookie flags, TLS and HTTP settings, outdated server software and commonly exposed files. Sends many HTTP requests to the site for up to 30 seconds, so only scan sites you are allowed to test. Does not check DNS or email authentication (use domain_scanner for SPF, DKIM and DMARC). Results may be cached for up to 6 hours. Each finding has a severity: critical, high, medium, low or info.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to security scan (e.g. example.com)"),
+      },
+      annotations: readOnlyAnnotations("Domain security scan", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -347,15 +416,21 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 8: Uptime Check — perform a one-time HTTP availability check
-  server.tool(
+  server.registerTool(
     "uptime_check",
-    "Perform a one-time HTTP uptime check on a URL from a single location. Returns whether the site is up or down, HTTP status code, and response time in milliseconds. For multi-location checks, use uptime_check_multi instead.",
     {
-      url: z.string().describe("Full URL to check (e.g. https://github.com)"),
-      timeout: z
-        .number()
-        .optional()
-        .describe("Timeout in milliseconds (default: 10000)"),
+      title: "Uptime check",
+      description:
+        "Check once whether a URL is up: one HTTP GET from our server, following up to 5 redirects. Returns up or down (up = HTTP status 200-399), the HTTP status code and the response time in milliseconds. Public internet addresses only. For checks from several locations, use uptime_check_multi.",
+      inputSchema: {
+        url: z.string().describe("Full URL to check (e.g. https://github.com)"),
+        timeout: z
+          .number()
+          .optional()
+          .describe("Timeout in milliseconds (default and maximum: 30000, minimum: 1000)"),
+      },
+      annotations: readOnlyAnnotations("Uptime check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ url, timeout: checkTimeout }) => {
       try {
@@ -383,15 +458,21 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 9: Multi-Location Uptime Check — check from 7 global locations
-  server.tool(
+  server.registerTool(
     "uptime_check_multi",
-    "Check if a website is up or down from 7 global locations simultaneously: Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw, and South Carolina. Returns status, response time, and HTTP status code for each location.",
     {
-      url: z.string().describe("Full URL to check (e.g. https://github.com)"),
-      timeout: z
-        .number()
-        .optional()
-        .describe("Timeout in milliseconds (default: 30000)"),
+      title: "Multi-location uptime check",
+      description:
+        "Check whether a URL is up from 7 locations at the same time: Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw and South Carolina. Returns the status, HTTP status code and response time per location; a location that cannot run the check returns status 'error'. Public internet addresses only.",
+      inputSchema: {
+        url: z.string().describe("Full URL to check (e.g. https://github.com)"),
+        timeout: z
+          .number()
+          .optional()
+          .describe("Timeout in milliseconds per location (default and maximum: 30000, minimum: 1000)"),
+      },
+      annotations: readOnlyAnnotations("Multi-location uptime check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ url, timeout: checkTimeout }) => {
       try {
@@ -419,11 +500,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 10: DNS Health Report
-  server.tool(
+  server.registerTool(
     "dns_health",
-    "Run a comprehensive DNS health audit on a domain — 39 checks across 7 categories: DNSSEC (chain of trust, algorithms, validation), MX & email (PTR, MTA-STS, redundancy), DNS hygiene (SPF conflicts, wildcards, apex CNAME), TTL & SOA configuration, nameserver setup (diversity, lame delegation, EDNS0), CAA certificates, and operational maturity (security.txt, abuse mailbox). Returns an overall severity-weighted score (0–100) plus per-category scores.",
     {
-      domain: z.string().describe("Domain name to check DNS health for (e.g. example.com)"),
+      title: "DNS health report",
+      description:
+        "Run a DNS health audit on a domain: up to 39 checks in 7 categories. DNSSEC (DNSKEY and DS presence, algorithms; signatures are not validated), MX and email (PTR, MTA-STS, redundancy), DNS hygiene (SPF conflicts, wildcards, apex CNAME), TTL and SOA settings, name server setup (diversity, lame delegation), CAA, and operational basics (security.txt, a mail route for abuse@). Fetches the domain's security.txt and MTA-STS policy over HTTPS. Returns a severity-weighted overall score (0-100) and a score per category.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to check DNS health for (e.g. example.com)"),
+      },
+      annotations: readOnlyAnnotations("DNS health report", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -448,11 +535,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 11: GEO Checker (Generative Engine Optimization)
-  server.tool(
+  server.registerTool(
     "geo_checker",
-    "Check a domain's GEO (Generative Engine Optimization) score — how well the site is optimized for AI search engines like ChatGPT, Gemini, Claude, and Perplexity. Returns three scores (Technical Readiness, Entity Readiness, Answer Readiness), AI crawler access status, structured data analysis, and prioritized recommendations.",
     {
-      domain: z.string().describe("Domain name to check GEO score for (e.g. github.com)"),
+      title: "GEO (AI search readiness) check",
+      description:
+        "Check a domain's GEO (Generative Engine Optimization) score: how ready the site is for AI search engines such as ChatGPT, Gemini and Perplexity. Fetches the site's homepage, robots.txt, llms.txt and sitemap.xml. Returns three scores (Technical, Entity and Answer readiness), whether robots.txt blocks 8 known AI crawlers, the structured data found, and prioritized recommendations.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to check GEO score for (e.g. github.com)"),
+      },
+      annotations: readOnlyAnnotations("GEO (AI search readiness) check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -477,15 +570,21 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 12: RDAP Lookup — registration data for an IP, ASN, or domain
-  server.tool(
+  server.registerTool(
     "rdap_lookup",
-    "Look up registration data (RDAP — the successor to WHOIS) for an IP address, AS number, or domain name. The query type is detected automatically. Returns the owning organization, network range/CIDR, RIR (ARIN, RIPE, APNIC, LACNIC, AFRINIC), country, status, registration/last-changed dates, nameservers, and abuse/registrant contacts, plus the raw RDAP JSON.",
     {
-      query: z
-        .string()
-        .describe(
-          "What to look up: an IPv4/IPv6 address (e.g. 8.8.8.8), an AS number (e.g. AS13335 or 13335), or a domain name (e.g. example.com)"
-        ),
+      title: "RDAP registration lookup",
+      description:
+        "Look up registration data (RDAP — the successor to WHOIS) for an IP address, AS number, or domain name. The query type is detected automatically. Returns the owning organization, network range/CIDR, RIR (ARIN, RIPE, APNIC, LACNIC, AFRINIC), country, status, registration/last-changed dates, nameservers, and abuse/registrant contacts where the registry publishes them, plus the raw RDAP JSON. The query is sent to the public RDAP registries; answers may be cached for up to 6 hours.",
+      inputSchema: {
+        query: z
+          .string()
+          .describe(
+            "What to look up: an IPv4/IPv6 address (e.g. 8.8.8.8), an AS number (e.g. AS13335 or 13335), or a domain name (e.g. example.com)"
+          ),
+      },
+      annotations: readOnlyAnnotations("RDAP registration lookup", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ query }) => {
       try {
@@ -510,15 +609,21 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 13: Hosting Report — who hosts a website
-  server.tool(
+  server.registerTool(
     "hosting_report",
-    "Find out who hosts a website. Returns the hosting provider, IP/ASN/network owner, server location, DNS/nameserver provider, CDN or proxy detection (Cloudflare, Fastly, etc.), SSL certificate issuer, and mail servers/provider for a domain in one combined report.",
     {
-      domain: z
-        .string()
-        .describe(
-          "Domain or URL to build a hosting report for (e.g. github.com). URLs are normalized to a bare hostname."
-        ),
+      title: "Hosting report",
+      description:
+        "Find out who hosts a website. Returns the hosting provider, IP/ASN/network owner, server location, DNS/nameserver provider, CDN or proxy detection (Cloudflare, Fastly, etc.), SSL certificate issuer, and mail servers/provider for a domain in one combined report. Opens one TLS connection to the domain to read its certificate issuer.",
+      inputSchema: {
+        domain: z
+          .string()
+          .describe(
+            "Domain or URL to build a hosting report for (e.g. github.com). URLs are normalized to a bare hostname."
+          ),
+      },
+      annotations: readOnlyAnnotations("Hosting report", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -543,11 +648,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 14: Domain Scanner — email security posture scan
-  server.tool(
+  server.registerTool(
     "domain_scanner",
-    "Scan a domain's email security posture: SPF, DKIM, DMARC, and BIMI configuration. Returns per-indicator scores and detected issues so you can see how well the domain is protected against spoofing and phishing.",
     {
-      domain: z.string().describe("Domain name to scan (e.g. example.com)"),
+      title: "Email security scan",
+      description:
+        "Scan a domain's email security posture: SPF, DKIM, DMARC, and BIMI configuration. Returns per-indicator scores and detected issues so you can see how well the domain is protected against spoofing and phishing.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to scan (e.g. example.com)"),
+      },
+      annotations: readOnlyAnnotations("Email security scan", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -572,57 +683,63 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 15: DNS Change Review — deterministic DNS-change linter
-  server.tool(
+  server.registerTool(
     "dns_change_review",
-    "Review proposed DNS changes BEFORE applying them. Compares a domain's current public DNS with a proposed future state, returns a diff, deterministic rule-based findings (SPF/DMARC/MX/CAA/DNSSEC pitfalls, dangling records, mail breakage, etc.) with suggested fixes, and an overall 0-100 risk score. Stateless — nothing is stored.",
     {
-      domain: z
-        .string()
-        .describe(
-          "Domain whose current public DNS will be compared against the proposed records (e.g. example.com)"
-        ),
-      records: z
-        .union([
-          z
-            .string()
-            .describe(
-              "Proposed DNS records as BIND zone-file text, e.g. 'example.com. 300 IN MX 10 mail.example.com.'"
-            ),
-          z
-            .array(
-              z.object({
-                type: z
-                  .string()
-                  .describe("Record type, e.g. A, AAAA, MX, TXT, CNAME, NS, CAA"),
-                name: z
-                  .string()
-                  .optional()
-                  .describe(
-                    "Record name — subdomain, FQDN, or '@' for the apex (default: '@')"
-                  ),
-                value: z
-                  .string()
-                  .describe(
-                    "Record value, e.g. '93.184.216.34' or 'v=spf1 include:_spf.google.com ~all'"
-                  ),
-                ttl: z.number().optional().describe("TTL in seconds"),
-                priority: z
-                  .number()
-                  .optional()
-                  .describe("Priority (MX/SRV records)"),
-              })
-            )
-            .describe("Proposed DNS records as a structured array"),
-        ])
-        .describe(
-          "The proposed (future) DNS state: either BIND zone-file text or an array of {type, name?, value, ttl?, priority?} records. This is the COMPLETE desired state for the zone — records present now but omitted here are treated as deletions."
-        ),
-      server: z
-        .enum(DNS_SERVERS)
-        .optional()
-        .describe(
-          "DNS server to use when fetching the current records. Default: cloudflare."
-        ),
+      title: "DNS change review",
+      description:
+        "Review proposed DNS changes BEFORE applying them. Compares a domain's current public DNS with a proposed future state, returns a diff, deterministic rule-based findings (SPF/DMARC/MX/CAA/DNSSEC pitfalls, dangling records, mail breakage, etc.) with suggested fixes, and an overall 0-100 risk score. Connects once to the domain over HTTPS (port 443) to identify its current certificate authority. Stateless: nothing is stored.",
+      inputSchema: {
+        domain: z
+          .string()
+          .describe(
+            "Domain whose current public DNS will be compared against the proposed records (e.g. example.com)"
+          ),
+        records: z
+          .union([
+            z
+              .string()
+              .describe(
+                "Proposed DNS records as BIND zone-file text, e.g. 'example.com. 300 IN MX 10 mail.example.com.'"
+              ),
+            z
+              .array(
+                z.object({
+                  type: z
+                    .string()
+                    .describe("Record type, e.g. A, AAAA, MX, TXT, CNAME, NS, CAA"),
+                  name: z
+                    .string()
+                    .optional()
+                    .describe(
+                      "Record name — subdomain, FQDN, or '@' for the apex (default: '@')"
+                    ),
+                  value: z
+                    .string()
+                    .describe(
+                      "Record value, e.g. '93.184.216.34' or 'v=spf1 include:_spf.google.com ~all'"
+                    ),
+                  ttl: z.number().optional().describe("TTL in seconds"),
+                  priority: z
+                    .number()
+                    .optional()
+                    .describe("Priority (MX/SRV records)"),
+                })
+              )
+              .describe("Proposed DNS records as a structured array"),
+          ])
+          .describe(
+            "The proposed (future) DNS state: either BIND zone-file text or an array of {type, name?, value, ttl?, priority?} records. This is the COMPLETE desired state for the zone — records present now but omitted here are treated as deletions."
+          ),
+        server: z
+          .enum(DNS_SERVERS)
+          .optional()
+          .describe(
+            "DNS server to use when fetching the current records. Default: cloudflare."
+          ),
+      },
+      annotations: readOnlyAnnotations("DNS change review", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain, records, server: dnsServer }) => {
       try {
@@ -655,11 +772,17 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 16: BIMI Check — BIMI DNS record only (no VMC certificate fetch)
-  server.tool(
+  server.registerTool(
     "bimi_check",
-    "Check only the BIMI (Brand Indicators for Message Identification) DNS record for a domain — faster than bimi_vmc because it skips the VMC certificate download and validation. Returns the BIMI record at default._bimi.<domain>, logo URL, and authority (VMC) URL if declared.",
     {
-      domain: z.string().describe("Domain name to check the BIMI record for (e.g. easydmarc.com)"),
+      title: "BIMI record check",
+      description:
+        "Check only the BIMI (Brand Indicators for Message Identification) DNS record of a domain. Faster than bimi_vmc because it does not download the VMC certificate. Returns the record at default._bimi.<domain>, the logo URL and the authority (VMC) URL if declared.",
+      inputSchema: {
+        domain: z.string().describe("Domain name to check the BIMI record for (e.g. easydmarc.com)"),
+      },
+      annotations: readOnlyAnnotations("BIMI record check", true),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ domain }) => {
       try {
@@ -684,18 +807,24 @@ export function registerTools(server: McpServer): void {
   );
 
   // Tool 17: Status Page — read a public status page
-  server.tool(
+  server.registerTool(
     "status_page",
-    "Read a public status page hosted on nslookup.io status pages. Returns the page name, overall status, per-component status and uptime, and active incidents/maintenance. Look up by slug (pages served at hosted.nslookup.io/<slug>) or by the custom domain the page is served on. Provide exactly one of slug or domain.",
     {
-      slug: z
-        .string()
-        .optional()
-        .describe("Status page slug (e.g. 'nslookup-io' for hosted.nslookup.io/nslookup-io)"),
-      domain: z
-        .string()
-        .optional()
-        .describe("Custom domain the status page is served on (e.g. status.acme.com)"),
+      title: "Public status page",
+      description:
+        "Read a public status page hosted on nslookup.io status pages. Returns the page name, overall status, per-component status and uptime, and active incidents/maintenance. Look up by slug (pages served at hosted.nslookup.io/<slug>) or by the custom domain the page is served on. Provide exactly one of slug or domain. Only published, public pages can be read; password-protected pages return an error.",
+      inputSchema: {
+        slug: z
+          .string()
+          .optional()
+          .describe("Status page slug (e.g. 'nslookup-io' for hosted.nslookup.io/nslookup-io)"),
+        domain: z
+          .string()
+          .optional()
+          .describe("Custom domain the status page is served on (e.g. status.acme.com)"),
+      },
+      annotations: readOnlyAnnotations("Public status page", false),
+      _meta: PUBLIC_TOOL_META,
     },
     async ({ slug, domain }) => {
       try {

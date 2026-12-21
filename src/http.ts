@@ -8,7 +8,9 @@ import { registerPortalTools } from "./portal-tools.js";
 import {
   authenticateHeader,
   extractRequestId,
+  isChatGptToolCall,
   isPortalToolCall,
+  toolSignInChallenge,
   wwwAuthenticateChallenge,
   KEYCLOAK_REALM_URL,
   KEYCLOAK_CLIENT_ID,
@@ -21,18 +23,21 @@ const PORT = parseInt(process.env.PORT || "3100", 10);
 const INSTRUCTIONS =
   "17 tools work anonymously. Tools prefixed my_ access your NsLookup.io monitoring account and require sign-in (OAuth) or an API token.";
 
-function createServer(getToken: () => string | undefined): McpServer {
+function createServer(
+  getToken: () => string | undefined,
+  getSignInChallenge?: () => string | undefined
+): McpServer {
   const server = new McpServer(
     {
       name: "nslookup",
-      version: "1.6.0",
+      version: "1.7.0",
       description:
-        "DNS and domain intelligence tools powered by nslookup.io. Look up any of 53 DNS record types, check DNS propagation across 18+ global servers, inspect SSL/TLS certificates, verify BIMI/VMC records, run security scans (SPF/DKIM/DMARC, cookies, headers), and test website availability from 7 locations worldwide (Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw, South Carolina). Public checks are real-time, stateless, and require no authentication; my_* tools read your own NsLookup.io monitoring account after sign-in.",
+        "DNS and domain intelligence tools powered by nslookup.io. Look up any of 52 DNS record types, check DNS propagation across about 30 public resolvers worldwide, inspect SSL/TLS certificates, check BIMI/VMC and email security (SPF, DKIM, DMARC), run DNS health audits and web security scans (headers, cookies, TLS, exposed files), and test website availability from 7 locations worldwide (Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw, South Carolina). Public checks need no sign-in; my_* tools read your own NsLookup.io monitoring account after sign-in. Every tool only reads.",
     },
     { instructions: INSTRUCTIONS }
   );
   registerTools(server);
-  registerPortalTools(server, { getToken });
+  registerPortalTools(server, { getToken, getSignInChallenge });
   return server;
 }
 
@@ -56,6 +61,21 @@ app.use((req, res, next) => {
     return;
   }
   next();
+});
+
+// OpenAI plugin directory domain verification. OpenAI shows the token in its
+// dashboard ("Connect MCP server") and fetches it from this exact path; the
+// body must be the token only, as plain text. The token is public by design;
+// it comes from OPENAI_APPS_CHALLENGE so it can change without a release.
+// 404 while unset.
+app.get("/.well-known/openai-apps-challenge", (_req, res) => {
+  const token = process.env.OPENAI_APPS_CHALLENGE?.trim();
+  res.set("Cache-Control", "no-store");
+  if (!token) {
+    res.status(404).type("text/plain").send("Not found");
+    return;
+  }
+  res.status(200).type("text/plain").send(token);
 });
 
 // OAuth well-known metadata + DCR shim. Public, CORS-open (handled above),
@@ -102,13 +122,21 @@ app.post("/mcp", async (req, res) => {
       req.body && typeof req.body === "object" && !Array.isArray(req.body)
         ? (req.body as { method?: unknown }).method
         : undefined;
+    // ChatGPT shows its sign-in prompt only for a tool ERROR RESULT carrying
+    // _meta["mcp/www_authenticate"], not for an HTTP 401. So an anonymous my_
+    // call from ChatGPT reaches the tool, which returns that result (see
+    // portal-tools.ts). A rejected token from ChatGPT, and every other
+    // client, still gets the HTTP 401 challenge below.
+    const chatGpt = isChatGptToolCall(req.body);
+    const chatGptSignIn = chatGpt && authShape === "none";
     console.log(
       `[mcp] method=${String(method)} tool=${String(toolName)} authHeader=${authShape} ` +
         `authenticated=${auth.authenticated} authMethod=${auth.method ?? "-"}` +
+        (chatGpt ? " client=chatgpt" : "") +
         (auth.reason ? ` reason="${auth.reason}"` : "")
     );
 
-    if (!auth.authenticated && isPortalToolCall(req.body)) {
+    if (!auth.authenticated && isPortalToolCall(req.body) && !chatGptSignIn) {
       res
         .status(401)
         .set("WWW-Authenticate", wwwAuthenticateChallenge(getServerOrigin(req)))
@@ -127,7 +155,11 @@ app.post("/mcp", async (req, res) => {
       return;
     }
 
-    const server = createServer(() => auth.token);
+    const serverOrigin = getServerOrigin(req);
+    const server = createServer(
+      () => auth.token,
+      chatGptSignIn ? () => toolSignInChallenge(serverOrigin) : undefined
+    );
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
     });

@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { apiGet } from "./api.js";
+import { SIGNED_IN_TOOL_META, readOnlyAnnotations } from "./tool-meta.js";
 
 /**
  * Authenticated portal ("my_") tools — read the caller's own NsLookup.io
@@ -37,6 +38,13 @@ export interface PortalAuthOptions {
    * stdio: NSLOOKUP_API_TOKEN from the environment.
    */
   getToken: () => string | undefined;
+  /**
+   * HTTP only: the WWW-Authenticate challenge to attach to a "not signed in"
+   * tool result as _meta["mcp/www_authenticate"]. ChatGPT shows its sign-in
+   * prompt for a tool only when the error result carries this (see http.ts).
+   * Undefined → plain error text (stdio, and clients that get the HTTP 401).
+   */
+  getSignInChallenge?: () => string | undefined;
 }
 
 function formatJson(data: unknown): string {
@@ -54,6 +62,7 @@ function errorText(error: unknown): string {
 type ToolResult = {
   content: Array<{ type: "text"; text: string }>;
   isError?: boolean;
+  _meta?: Record<string, unknown>;
 };
 
 function ok(data: unknown): ToolResult {
@@ -67,10 +76,13 @@ function fail(error: unknown): ToolResult {
   };
 }
 
-const notSignedIn = (): ToolResult => ({
-  content: [{ type: "text", text: NOT_SIGNED_IN }],
-  isError: true,
-});
+function notSignedIn(challenge?: string): ToolResult {
+  return {
+    content: [{ type: "text", text: NOT_SIGNED_IN }],
+    isError: true,
+    ...(challenge ? { _meta: { "mcp/www_authenticate": [challenge] } } : {}),
+  };
+}
 
 /** Allow-list projection — unknown/absent keys are silently dropped. */
 function pick(
@@ -121,6 +133,8 @@ const MONITOR_KEYS = [
   "registrar",
   "tag",
   "created_at",
+  // API monitors: the latest check result (list returns {...monitor, latest}).
+  "latest",
 ];
 
 const INCIDENT_KEYS = [
@@ -129,12 +143,10 @@ const INCIDENT_KEYS = [
   "status",
   "severity",
   "title",
-  "message",
+  "details",
   "monitor_id",
   "monitor_name",
-  "domain",
-  "url",
-  "location",
+  "monitor_url",
   "started_at",
   "acknowledged_at",
   "resolved_at",
@@ -150,8 +162,7 @@ const REVIEW_KEYS = [
   "risk_level",
   "critical_count",
   "high_count",
-  "medium_count",
-  "low_count",
+  "warning_count",
   "info_count",
   "added_count",
   "removed_count",
@@ -176,6 +187,8 @@ export function registerPortalTools(
   server: McpServer,
   auth: PortalAuthOptions
 ): void {
+  const signInRequired = () => notSignedIn(auth.getSignInChallenge?.());
+
   const portal = (path: string, params: Record<string, string>, token: string) =>
     apiGet(path, params, {
       prefix: "/portal-api",
@@ -184,13 +197,19 @@ export function registerPortalTools(
     });
 
   // Tool 18: my_overview — account health snapshot
-  server.tool(
+  server.registerTool(
     "my_overview",
-    `Get an account health snapshot for your NsLookup.io monitoring: an aggregated 0-100 health score with per-subsystem breakdown (uptime, SSL, DNS, propagation, VMC, WHOIS) plus your current product limits/quota. ${AUTH_SUFFIX}`,
-    {},
+    {
+      title: "My account health overview",
+      description:
+        `Get an account health snapshot for your NsLookup.io monitoring: an aggregated 0-100 health score with per-subsystem breakdown (uptime, SSL, DNS, propagation, VMC, WHOIS) plus your uptime/API monitor and Lighthouse audit quotas (limit and used). ${AUTH_SUFFIX}`,
+      inputSchema: {},
+      annotations: readOnlyAnnotations("My account health overview", false),
+      _meta: SIGNED_IN_TOOL_META,
+    },
     async () => {
       const token = auth.getToken();
-      if (!token) return notSignedIn();
+      if (!token) return signInRequired();
       try {
         const [health, limits] = await Promise.allSettled([
           portal("/v1/overview/health", {}, token),
@@ -211,13 +230,19 @@ export function registerPortalTools(
   );
 
   // Tool 19: my_monitors — all monitors across types
-  server.tool(
+  server.registerTool(
     "my_monitors",
-    `List all monitors in your NsLookup.io account across every type — uptime, API, DNS, WHOIS, DNS propagation, SSL certificates, and BIMI/VMC — with their configuration and latest known state. ${AUTH_SUFFIX}`,
-    {},
+    {
+      title: "My monitors",
+      description:
+        `List the monitors in your NsLookup.io account by type: uptime, API, DNS, WHOIS, DNS propagation, SSL certificates and BIMI/VMC (first 50 of each type, with the total). Shows each monitor's name, target, check interval and last-check details; API monitors include their latest check result. ${AUTH_SUFFIX}`,
+      inputSchema: {},
+      annotations: readOnlyAnnotations("My monitors", false),
+      _meta: SIGNED_IN_TOOL_META,
+    },
     async () => {
       const token = auth.getToken();
-      if (!token) return notSignedIn();
+      if (!token) return signInRequired();
 
       const sources: Array<[string, string]> = [
         ["uptime", "/v1/uptime/monitors"],
@@ -256,27 +281,33 @@ export function registerPortalTools(
   );
 
   // Tool 20: my_incidents — open + recent incidents
-  server.tool(
+  server.registerTool(
     "my_incidents",
-    `List incidents from your NsLookup.io monitoring (downtime, SSL expiry, DNS changes, propagation issues, VMC problems) — open ones by default, or the full recent history — plus a per-status/per-source summary. ${AUTH_SUFFIX}`,
     {
-      status: z
-        .enum(["open", "all"])
-        .optional()
-        .describe(
-          "'open' (default) = unresolved incidents (triggered or acknowledged); 'all' = include resolved history"
-        ),
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(100)
-        .optional()
-        .describe("Maximum incidents to return (default 20)"),
+      title: "My incidents",
+      description:
+        `List incidents from your NsLookup.io monitoring (downtime, SSL expiry, DNS changes, propagation, VMC and other monitor problems): open ones by default, or up to the 100 most recent, plus a summary per status and source. ${AUTH_SUFFIX}`,
+      inputSchema: {
+        status: z
+          .enum(["open", "all"])
+          .optional()
+          .describe(
+            "'open' (default) = unresolved incidents (triggered or acknowledged); 'all' = include resolved history"
+          ),
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Maximum incidents to return (default 20)"),
+      },
+      annotations: readOnlyAnnotations("My incidents", false),
+      _meta: SIGNED_IN_TOOL_META,
     },
     async ({ status, limit }) => {
       const token = auth.getToken();
-      if (!token) return notSignedIn();
+      if (!token) return signInRequired();
       try {
         const wantOpen = (status ?? "open") === "open";
         const max = limit ?? 20;
@@ -304,32 +335,38 @@ export function registerPortalTools(
   );
 
   // Tool 21: my_uptime_history — uptime + response-time history for one monitor
-  server.tool(
+  server.registerTool(
     "my_uptime_history",
-    `Get uptime and response-time history for one of your NsLookup.io uptime monitors: availability stats plus hourly buckets over the requested window. Identify the monitor by id or by URL. ${AUTH_SUFFIX}`,
     {
-      monitorId: z
-        .number()
-        .int()
-        .optional()
-        .describe("Monitor id (from my_monitors)"),
-      url: z
-        .string()
-        .optional()
-        .describe(
-          "Monitor URL to match instead of an id (e.g. https://example.com)"
-        ),
-      hours: z
-        .number()
-        .int()
-        .min(1)
-        .max(720)
-        .optional()
-        .describe("History window in hours (default 24)"),
+      title: "My uptime history",
+      description:
+        `Get uptime and response-time history for one of your NsLookup.io uptime monitors: availability stats plus hourly buckets over the requested window (up to 14 days; older checks are not kept). Identify the monitor by id or by URL. ${AUTH_SUFFIX}`,
+      inputSchema: {
+        monitorId: z
+          .number()
+          .int()
+          .optional()
+          .describe("Monitor id (from my_monitors)"),
+        url: z
+          .string()
+          .optional()
+          .describe(
+            "Monitor URL to match instead of an id (e.g. https://example.com)"
+          ),
+        hours: z
+          .number()
+          .int()
+          .min(1)
+          .max(336)
+          .optional()
+          .describe("History window in hours (default 24, maximum 336 = 14 days)"),
+      },
+      annotations: readOnlyAnnotations("My uptime history", false),
+      _meta: SIGNED_IN_TOOL_META,
     },
     async ({ monitorId, url, hours }) => {
       const token = auth.getToken();
-      if (!token) return notSignedIn();
+      if (!token) return signInRequired();
       try {
         if (!monitorId && !url) {
           throw new Error("Provide 'monitorId' or 'url'.");
@@ -391,21 +428,27 @@ export function registerPortalTools(
   );
 
   // Tool 22: my_dns_changes — recent DNS changes + risk reviews
-  server.tool(
+  server.registerTool(
     "my_dns_changes",
-    `List recent DNS changes detected on your monitored domains, each with its DNS Change Review risk assessment (0-100 risk score, severity counts, added/removed/modified record counts), plus the latest risk per monitor. ${AUTH_SUFFIX}`,
     {
-      limit: z
-        .number()
-        .int()
-        .min(1)
-        .max(100)
-        .optional()
-        .describe("Maximum reviews to return (default 10)"),
+      title: "My DNS changes",
+      description:
+        `List recent DNS changes detected on your monitored domains, each with its DNS Change Review risk assessment (0-100 risk score, critical/high/warning/info finding counts, added/removed/modified record counts), plus the latest risk per monitor. ${AUTH_SUFFIX}`,
+      inputSchema: {
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(100)
+          .optional()
+          .describe("Maximum reviews to return (default 10)"),
+      },
+      annotations: readOnlyAnnotations("My DNS changes", false),
+      _meta: SIGNED_IN_TOOL_META,
     },
     async ({ limit }) => {
       const token = auth.getToken();
-      if (!token) return notSignedIn();
+      if (!token) return signInRequired();
       try {
         const max = limit ?? 10;
         const [list, summary] = await Promise.allSettled([
@@ -433,13 +476,19 @@ export function registerPortalTools(
   );
 
   // Tool 23: my_certificates — certificate expiry overview
-  server.tool(
+  server.registerTool(
     "my_certificates",
-    `Get an SSL certificate expiry overview for your monitored domains: per-alert-level counts (ok / warning / critical / expired) and every certificate sorted by soonest expiry, highlighting the ones expiring within 30 days. ${AUTH_SUFFIX}`,
-    {},
+    {
+      title: "My SSL certificates",
+      description:
+        `Get an SSL certificate expiry overview for your monitored domains, from the latest stored checks: counts per alert level (ok / warning / critical / expired) and up to 100 certificates sorted by soonest expiry, with the ones expiring within 30 days listed separately. ${AUTH_SUFFIX}`,
+      inputSchema: {},
+      annotations: readOnlyAnnotations("My SSL certificates", false),
+      _meta: SIGNED_IN_TOOL_META,
+    },
     async () => {
       const token = auth.getToken();
-      if (!token) return notSignedIn();
+      if (!token) return signInRequired();
       try {
         const data = (await portal(
           "/v1/certificates/dashboard",
