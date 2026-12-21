@@ -1,4 +1,5 @@
 import { Request, Response, Router } from "express";
+import { OAUTH_SCOPES } from "./tool-meta.js";
 
 /**
  * Self-issued OAuth authorization-server metadata + a Dynamic Client
@@ -39,7 +40,7 @@ interface KeycloakOpenIdConfiguration {
   token_endpoint: string;
 }
 
-export const SUPPORTED_SCOPES = ["openid", "profile", "email"];
+export const SUPPORTED_SCOPES = OAUTH_SCOPES;
 
 /**
  * The public origin of this MCP server. `MCP_RESOURCE_URL`, when set, is an

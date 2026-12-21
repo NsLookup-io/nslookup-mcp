@@ -160,7 +160,9 @@ Configure **either** the hosted entry **or** the local entry — not both. If tw
 
 - **17 public tools** — no account, no key, nothing to sign in for. They call public, stateless, no-auth endpoints.
 - **6 `my_` account tools** — read your private monitoring data, so they require sign-in:
-  - **Hosted endpoint → browser OAuth.** The server is an OAuth 2.1 resource server. Calling a `my_` tool without credentials returns a `401` with a `WWW-Authenticate` challenge, and OAuth-capable clients (Claude web/desktop, Claude Code, …) then walk you through a browser sign-in against the nslookup.io identity provider (Keycloak). **There is no API key** — sign in once and the client remembers it. Everything else keeps working anonymously — you only sign in when you first reach for your own data. See [Connect for your account (portal) tools](#connect-for-your-account-portal-tools).
+  - **Hosted endpoint → browser OAuth.** The server is an OAuth 2.1 resource server. Calling a `my_` tool without credentials returns a `401` with a `WWW-Authenticate` challenge, and OAuth-capable clients (Claude web/desktop, Claude Code, …) then walk you through a browser sign-in against the nslookup.io identity provider (Keycloak). ChatGPT gets the same challenge inside the tool result instead (`isError` + `_meta["mcp/www_authenticate"]`), which is how it offers sign-in for a single tool. **There is no API key** — sign in once and the client remembers it. Everything else keeps working anonymously — you only sign in when you first reach for your own data. See [Connect for your account (portal) tools](#connect-for-your-account-portal-tools).
+
+Every tool is read-only and says so in its MCP annotations (`readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`). `openWorldHint` is `true` for tools that reach any domain, IP address or URL you name, and `false` for `status_page` and the `my_` tools, which only read NsLookup.io data. Each tool also declares `_meta.securitySchemes`: `noauth` for the public tools, `oauth2` for the `my_` tools.
 
 ## Tool reference
 
@@ -171,8 +173,8 @@ Configure **either** the hosted entry **or** the local entry — not both. If tw
 | Tool | Description |
 |------|-------------|
 | `dns_lookup` | Look up all common DNS records (A, AAAA, NS, MX, TXT, CNAME, SOA) for a domain |
-| `dns_record` | Look up a specific DNS record type — supports all 53 types (HTTPS, DNSKEY, TLSA, SPF, etc.) |
-| `dns_propagation` | Check DNS propagation across 18+ global servers (Cloudflare, Google, Quad9, regional, authoritative) |
+| `dns_record` | Look up a specific DNS record type — supports 52 types (HTTPS, DNSKEY, TLSA, SPF, etc.) |
+| `dns_propagation` | Check DNS propagation across about 30 public resolvers (Cloudflare, Google, Quad9, Level3, resolvers in 16 countries) plus the authoritative name servers — 22 record types |
 | `webservers` | Get IPv4 and IPv6 addresses for a domain |
 | `dns_change_review` | Review proposed DNS changes before applying them: diff vs current DNS, rule-based findings with fixes, and a 0–100 risk score |
 
@@ -188,11 +190,11 @@ Configure **either** the hosted entry **or** the local entry — not both. If tw
 
 | Tool | Description |
 |------|-------------|
-| `dns_health` | Run a DNS health audit (39 checks across DNSSEC, MX, hygiene, TTL, nameservers, CAA, operational maturity) with severity-weighted scoring |
-| `ssl_certificate` | Check SSL/TLS certificate — issuer, expiry, chain validity, cipher strength, SAN domains, TLS version |
+| `dns_health` | Run a DNS health audit (up to 39 checks across DNSSEC, MX, hygiene, TTL, nameservers, CAA, operational basics) with severity-weighted scoring |
+| `ssl_certificate` | Check the SSL/TLS certificate on port 443 — issuer, expiry, chain trust (no revocation check), cipher key size, SAN domains, TLS version |
 | `bimi_vmc` | Check BIMI record and VMC (Verified Mark Certificate) — logo URL, trademark info, certificate expiry |
 | `bimi_check` | Check only the BIMI DNS record (faster — skips the VMC certificate fetch) |
-| `security_scan` | Scan a domain for security issues — SPF/DKIM/DMARC, cookie security, DNS misconfigurations |
+| `security_scan` | Active web security scan (Nikto) of `https://<domain>` — security headers, cookies, TLS, outdated software, exposed files. Only scan sites you may test |
 | `domain_scanner` | Scan a domain's email security posture (SPF, DKIM, DMARC, BIMI) with per-indicator scores |
 | `uptime_check` | One-time HTTP uptime check — status, response time, HTTP status code |
 | `uptime_check_multi` | Check if a site is up from 7 global locations — Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw, South Carolina |
