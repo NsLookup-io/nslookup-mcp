@@ -22,6 +22,13 @@
  *  (h) /.well-known/openai-apps-challenge serves OPENAI_APPS_CHALLENGE as
  *      plain text; a ChatGPT-style anonymous my_ call gets an isError tool
  *      result with _meta["mcp/www_authenticate"] instead of the HTTP 401.
+ *  (i) the metadata served at Keycloak's RFC 8414 path-insertion URL carries
+ *      Keycloak's issuer, OUR /register and Keycloak's iss support (live
+ *      Keycloak endpoints);
+ *  (j) with OAUTH_ISSUER=keycloak (second server, "Keycloak" = itself), the MCP
+ *      SDK client's own discovery chain lands on that document, the issuer
+ *      equals the authorization server named in protected-resource metadata,
+ *      and registration returns the fixed client.
  *
  * MCP_RESOURCE_URL is deliberately left UNSET so the server derives its origin
  * from the request (http://127.0.0.1:PORT), which is what these checks expect.
@@ -30,6 +37,11 @@
  */
 
 import { spawn } from "node:child_process";
+import {
+  discoverOAuthProtectedResourceMetadata,
+  discoverAuthorizationServerMetadata,
+  registerClient,
+} from "@modelcontextprotocol/sdk/client/auth.js";
 import { fileURLToPath } from "node:url";
 import path from "node:path";
 
@@ -83,11 +95,11 @@ const toolCall = (name, args = {}, headers = {}) =>
     headers
   );
 
-async function waitForHealth(proc) {
+async function waitForHealth(proc, base = BASE) {
   for (let i = 0; i < 50; i++) {
     if (proc.exitCode !== null) throw new Error("server exited early");
     try {
-      const res = await fetch(`${BASE}/health`);
+      const res = await fetch(`${base}/health`);
       if (res.ok) return;
     } catch {
       /* not up yet */
@@ -167,7 +179,7 @@ try {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         client_name: "smoke-client",
-        redirect_uris: ["https://claude.ai/api/mcp/auth_callback"],
+        redirect_uris: ["https://client.example/oauth/callback"],
       }),
     });
     const regBody = reg.ok || reg.status === 201 ? await reg.json() : {};
@@ -334,6 +346,34 @@ try {
     `got ${pat.status}`
   );
 
+  // (i) metadata under Keycloak's issuer (served in every mode)
+  console.log("(i) authorization-server metadata under Keycloak's issuer");
+  const KC_ISSUER = "https://auth.nslookup.io/realms/nslookup-io";
+  const kcRes = await fetch(
+    `${BASE}/.well-known/oauth-authorization-server/realms/nslookup-io`
+  );
+  const kcAs = kcRes.ok ? await kcRes.json() : {};
+  check("GET path-insertion metadata → 200", kcRes.status === 200, `got ${kcRes.status}`);
+  check("issuer == Keycloak issuer", kcAs.issuer === KC_ISSUER, `issuer=${kcAs.issuer}`);
+  check(
+    "registration_endpoint == our /register",
+    kcAs.registration_endpoint === `${BASE}/register`,
+    kcAs.registration_endpoint
+  );
+  check(
+    "auth/token endpoints on Keycloak",
+    typeof kcAs.authorization_endpoint === "string" &&
+      kcAs.authorization_endpoint.startsWith(`${KC_ISSUER}/`) &&
+      typeof kcAs.token_endpoint === "string" &&
+      kcAs.token_endpoint.startsWith(`${KC_ISSUER}/`),
+    `${kcAs.authorization_endpoint} ${kcAs.token_endpoint}`
+  );
+  check(
+    "advertises iss in authorization responses (Keycloak does)",
+    kcAs.authorization_response_iss_parameter_supported === true,
+    JSON.stringify(kcAs)
+  );
+
   // (f) public tool still callable anonymously (live upstream call)
   console.log("(f) public tool anonymous (live)");
   const pub = await toolCall("rdap_lookup", { query: "8.8.8.8" });
@@ -348,6 +388,70 @@ try {
   console.error("Smoke run error:", err);
 } finally {
   server.kill("SIGINT");
+}
+
+// (j) OAUTH_ISSUER=keycloak, end to end with the MCP SDK's client discovery.
+// The second server plays Keycloak's host too (KEYCLOAK_ISSUER points at it),
+// the way prod routes auth.nslookup.io/.well-known/... to the MCP server.
+{
+  const PORT2 = PORT + 1;
+  const BASE2 = `http://127.0.0.1:${PORT2}`;
+  const issuer2 = `${BASE2}/realms/nslookup-io`;
+  const env2 = {
+    ...process.env,
+    PORT: String(PORT2),
+    OAUTH_ISSUER: "keycloak",
+    KEYCLOAK_ISSUER: issuer2,
+  };
+  delete env2.MCP_RESOURCE_URL;
+  delete env2.KEYCLOAK_REALM_URL;
+  const server2 = spawn("node", [path.join(root, "dist/http.js")], {
+    env: env2,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  try {
+    await waitForHealth(server2, BASE2);
+    console.log(`\n(j) OAUTH_ISSUER=keycloak — MCP SDK discovery (server on :${PORT2})`);
+    const prm = await discoverOAuthProtectedResourceMetadata(new URL(`${BASE2}/mcp`));
+    const asUrl = prm.authorization_servers?.[0];
+    check("protected-resource names Keycloak's issuer", asUrl === issuer2, String(asUrl));
+    const meta = await discoverAuthorizationServerMetadata(new URL(asUrl));
+    check("SDK found authorization-server metadata", !!meta);
+    check(
+      "issuer equals the authorization server it was discovered from",
+      meta?.issuer === asUrl,
+      `issuer=${meta?.issuer}`
+    );
+    check(
+      "registration_endpoint is the MCP server's /register",
+      meta?.registration_endpoint === `${BASE2}/register`,
+      meta?.registration_endpoint
+    );
+    const client = await registerClient(asUrl, {
+      metadata: meta,
+      clientMetadata: {
+        redirect_uris: ["https://client.example/oauth/callback"],
+        client_name: "smoke",
+        grant_types: ["authorization_code", "refresh_token"],
+        response_types: ["code"],
+        token_endpoint_auth_method: "none",
+      },
+    });
+    check(
+      "SDK registration returns the fixed client",
+      client.client_id === "nslookup-io-mcp",
+      client.client_id
+    );
+    // The self-issued document keeps working for clients that cached it.
+    const selfRes = await fetch(`${BASE2}/.well-known/oauth-authorization-server`);
+    const selfAs = selfRes.ok ? await selfRes.json() : {};
+    check("self-issued document still served", selfAs.issuer === BASE2, selfAs.issuer);
+  } catch (err) {
+    failures++;
+    console.error("Smoke (j) error:", err);
+  } finally {
+    server2.kill("SIGINT");
+  }
 }
 
 console.log(failures === 0 ? "\nAll smoke checks passed." : `\n${failures} check(s) FAILED.`);

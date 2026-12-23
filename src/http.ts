@@ -12,8 +12,10 @@ import {
   isPortalToolCall,
   toolSignInChallenge,
   wwwAuthenticateChallenge,
+  KEYCLOAK_ISSUER,
   KEYCLOAK_REALM_URL,
   KEYCLOAK_CLIENT_ID,
+  OAUTH_ISSUER_MODE,
   RESOURCE_DOCUMENTATION,
 } from "./auth.js";
 import { createOAuthMetadataRouter, getServerOrigin } from "./oauth-metadata.js";
@@ -30,7 +32,7 @@ function createServer(
   const server = new McpServer(
     {
       name: "nslookup",
-      version: "1.7.0",
+      version: "1.7.1",
       description:
         "DNS and domain intelligence tools powered by nslookup.io. Look up any of 52 DNS record types, check DNS propagation across about 30 public resolvers worldwide, inspect SSL/TLS certificates, check BIMI/VMC and email security (SPF, DKIM, DMARC), run DNS health audits and web security scans (headers, cookies, TLS, exposed files), and test website availability from 7 locations worldwide (Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw, South Carolina). Public checks need no sign-in; my_* tools read your own NsLookup.io monitoring account after sign-in. Every tool only reads.",
     },
@@ -81,9 +83,12 @@ app.get("/.well-known/openai-apps-challenge", (_req, res) => {
 // OAuth well-known metadata + DCR shim. Public, CORS-open (handled above),
 // no auth. Serves:
 //  - /.well-known/oauth-protected-resource (+ /mcp) — RFC 9728, authorization
-//    server = OUR origin (so the AS-metadata trick chains);
+//    server = OUR origin (OAUTH_ISSUER=self) or KEYCLOAK_ISSUER (=keycloak);
 //  - /.well-known/oauth-authorization-server — self-issued: issuer = OUR
 //    origin, real Keycloak auth/token endpoints, registration_endpoint = /register;
+//  - /.well-known/oauth-authorization-server/<Keycloak issuer path> — the same
+//    but issuer = KEYCLOAK_ISSUER, so Keycloak's `iss` (RFC 9207) matches; prod
+//    routes this path on auth.nslookup.io here;
 //  - POST /register + /oauth/register — DCR shim returning the fixed public
 //    Keycloak client. This lets DCR-only clients (Claude web/desktop, Claude
 //    Code) connect against ONE pre-registered public client without enabling
@@ -91,6 +96,8 @@ app.get("/.well-known/openai-apps-challenge", (_req, res) => {
 app.use(
   createOAuthMetadataRouter({
     keycloakRealmUrl: KEYCLOAK_REALM_URL,
+    keycloakIssuer: KEYCLOAK_ISSUER,
+    issuerMode: OAUTH_ISSUER_MODE,
     clientId: KEYCLOAK_CLIENT_ID,
     resourceDocumentation: RESOURCE_DOCUMENTATION,
   })
