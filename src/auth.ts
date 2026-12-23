@@ -28,6 +28,24 @@ export const KEYCLOAK_REALM_URL = (
   process.env.KEYCLOAK_REALM_URL || KEYCLOAK_ISSUER
 ).replace(/\/+$/, "");
 
+// Which authorization server the protected-resource metadata names:
+// "self" (default) = this server's origin; "keycloak" = KEYCLOAK_ISSUER, with
+// the deployment routing Keycloak's RFC 8414 path-insertion metadata URL to
+// this server (see oauth-metadata.ts). "keycloak" needs MCP_RESOURCE_URL.
+export const OAUTH_ISSUER_MODE: "self" | "keycloak" = (() => {
+  const raw = (process.env.OAUTH_ISSUER || "self").trim().toLowerCase();
+  if (raw === "self" || raw === "keycloak") {
+    if (raw === "keycloak" && !process.env.MCP_RESOURCE_URL) {
+      console.warn(
+        "OAUTH_ISSUER=keycloak without MCP_RESOURCE_URL: the metadata served on Keycloak's host will point registration at that host"
+      );
+    }
+    return raw;
+  }
+  console.warn(`Unknown OAUTH_ISSUER "${raw}", using "self"`);
+  return "self";
+})();
+
 // The single pre-registered PUBLIC Keycloak client returned by the DCR shim.
 // (A public client is required — no Keycloak DCR is enabled.)
 export const KEYCLOAK_CLIENT_ID =

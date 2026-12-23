@@ -11,7 +11,7 @@ const INSTRUCTIONS =
 const server = new McpServer(
   {
     name: "nslookup",
-    version: "1.7.0",
+    version: "1.7.1",
     description:
       "DNS and domain intelligence tools powered by nslookup.io. Look up any of 52 DNS record types, check DNS propagation across about 30 public resolvers worldwide, inspect SSL/TLS certificates, check BIMI/VMC and email security (SPF, DKIM, DMARC), run DNS health audits and web security scans (headers, cookies, TLS, exposed files), and test website availability from 7 locations worldwide (Amsterdam, Sydney, London, Frankfurt, Delhi, Warsaw, South Carolina). Public checks need no sign-in; my_* tools read your own NsLookup.io monitoring account after sign-in. Every tool only reads.",
   },
