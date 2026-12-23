@@ -189,7 +189,7 @@ try {
         regBody.client_id === "nslookup-io-mcp" &&
         regBody.token_endpoint_auth_method === "none" &&
         Array.isArray(regBody.redirect_uris) &&
-        regBody.redirect_uris[0] === "https://claude.ai/api/mcp/auth_callback",
+        regBody.redirect_uris[0] === "https://client.example/oauth/callback",
       `status ${reg.status}: ${JSON.stringify(regBody)}`
     );
   }
